@@ -2,8 +2,6 @@
 
 Hardware adaptation guide for porting Sailfish OS to devices that run a mainline Linux kernel.
 
-As of 2026-11-10. Written from the Moto X 2014 (victara) port: Sailfish OS 5.2.0.22, kernel 7.3.3, armv7hl.
-
 
 ## 1. Overview
 
@@ -190,9 +188,25 @@ The checker doesn't tell you about these, but you need them too:
 |---|---|
 | `CONFIG_MODULE_COMPRESS_XZ=y` | Sailfish's kmod has no zstd support (only xz and zlib). With zstd-compressed modules, no module ever loads. |
 | `# CONFIG_GCC_PLUGINS is not set` | The SDK's gcc can't load the kernel's gcc plugins, so the build fails. |
-| `# CONFIG_BTRFS_FS is not set`, `# CONFIG_CRC_OPTIMIZATIONS is not set`, `# CONFIG_DM_INTEGRITY is not set` | armv7 on 7.x kernels: these pull in NEON code that doesn't build under the SDK's scratchbox2. |
+| `# CONFIG_BTRFS_FS is not set`, `# CONFIG_CRC_OPTIMIZATIONS is not set`, `# CONFIG_DM_INTEGRITY is not set` | armv7 and arm64 on 7.x kernels: these pull in NEON intrinsics code (`arm_neon.h`) that doesn't build under the SDK's scratchbox2 (`conflicting types for 'int64_t'` in `lib/crc/crc64-neon.c`). |
+| `CONFIG_EXPERT=y` | `CRC_OPTIMIZATIONS` only has a prompt with EXPERT. Without it the option stays `y` whatever the config says. |
+| `CONFIG_MEMCG_V1=y`, `CONFIG_CPUSETS_V1=y` | Since 6.11 (memory) and 6.12 (cpuset) the cgroup v1 controllers are separate options and default to off. Sailfish uses them. Without them `systemd-tmpfiles-setup` fails on `/sys/fs/cgroup/memory/noswapping`, then `user@100000.service` fails with "Failed to load environment files", and the UI never starts. |
 | `CONFIG_BLK_DEV_DM=y`, `CONFIG_DM_CRYPT=y` | The initrd mounts root and home from LVM. DM_CRYPT is for home encryption. |
 | `CONFIG_USB_CONFIGFS=y`, `CONFIG_USB_CONFIGFS_RNDIS=y` | USB networking that works without modules. |
+| Display, backlight and storage drivers `=y` | The normal-boot initrd has no kernel modules (only vendor_boot builds get them), so anything the initrd needs for its boot screen and to reach the root partition must be built in. |
+| `# CONFIG_RUST is not set`, `# CONFIG_DEBUG_INFO_BTF is not set` | The SDK has no rustc and no pahole. |
+| `CONFIG_PM_AUTOSLEEP=y`, `CONFIG_PM_WAKELOCKS=y` | mce suspends through `/sys/power/autosleep` and `/sys/power/wake_lock`. Without them the device never sleeps. |
+| `CONFIG_QUOTA_NETLINK_INTERFACE=y`, `CONFIG_QFMT_V2=y` | mer-kernel-check lists them. Without them `quota_nld.service` and `quota@home.service` fail. |
+
+A postmarketOS config is a good starting point, but check what it does for booting:
+
+- **`# CONFIG_EFI_ZBOOT is not set`** when your bootloader takes an Android boot image. With EFI_ZBOOT (common in pmOS configs for devices that boot through U-Boot's UEFI), arm64 builds `vmlinuz.efi` and not `Image.gz`, and the .inc fails at `cat .../Image.gz`.
+- **`CONFIG_LOCALVERSION=""`**: the .inc already adds `-<device>`.
+- **Module compression**: pmOS uses zstd, which Sailfish can't load (see the table).
+
+> **Tip:** If your kernel is a released kernel plus patches (as pmOS packages it), you can keep `linux` pointing at the upstream stable tag and put the patches in `patches/`, with `%define apply_patches 1`. The .inc runs `patches/apply-patches.sh linux` on every build, so make the script skip patches that are already applied. pipa's script stamps the patch set and resets and re-applies only when it changes.
+>
+> The script must also work without git. OBS's tar_git packs the submodule as plain files with no `.git`, so `git checkout`/`git apply` fail there. Use git only when the tree is a git checkout, and `patch -p1` otherwise.
 
 ### Build it
 
@@ -218,9 +232,12 @@ mkdir -p $ANDROID_ROOT/droid-hal-img-boot-$DEVICE/rpm && cd $ANDROID_ROOT/droid-
 git init
 git submodule add https://github.com/mer-hybris/hybris-initrd initrd
 cp ../kernel-adaptation-$DEVICE/kernel-adaptation-simplified/mkbootimg.py .
+mkdir gki && cp ../kernel-adaptation-$DEVICE/kernel-adaptation-simplified/gki/{generate_gki_certificate,certify_bootimg}.py gki/
 ```
 
-Pin `initrd` to a commit that builds against your release. Master can need newer packages (as of 2026-11 it wants `openssh-server >= 10`).
+`mkbootimg.py` imports `gki.generate_gki_certificate`, so it needs the `gki/` folder next to it (`ModuleNotFoundError: No module named 'gki'` otherwise).
+
+Pin `initrd` to a commit that builds against your release. Master can need newer packages (as of 2026-11 it wants `openssh-server >= 10`). victara and pipa on 5.2 use `7b972b6`.
 
 Write `<device>-mkbootimg.sh`. It packs the kernel and the initrd into a boot image your bootloader accepts. The kernel files come from the kernel package, which gets installed in the build target. For an Android-style bootloader, with the same values as the `deviceinfo_*` macros:
 
@@ -350,6 +367,7 @@ In the spec and both pattern files, replace `@DEVICE@`, `@VENDOR@`, `@VENDOR_PRE
 ```
 
 - `native_build` is the main switch. It drops droid-hal, the Android headers and the Android audio modules from the config packages.
+- The template ships `/etc/ofono/binder.conf`. If the build target (or the image) also has `ofono-configs-binder` or `ofono-configs-mer`, the install fails with a file conflict. Add `Provides: ofono-configs`, `Obsoletes: ofono-configs-mer` and `Obsoletes: ofono-configs-binder` to the spec.
 - `pixel_ratio` sets the UI scale. For 16:9 phones of 4 to 5.5 inches, the template suggests `4.5 / diagonal in inches * horizontal pixels / 540`, in steps of 0.25.
 
 > **Important:** A `%define` stays defined even behind a `#`. To switch one off, delete its `%` too.
@@ -425,6 +443,21 @@ QT_QPA_EGLFS_INTEGRATION=eglfs_kms
 QT_QPA_EGLFS_PHYSICAL_WIDTH=<panel width in mm>
 QT_QPA_EGLFS_PHYSICAL_HEIGHT=<panel height in mm>
 ```
+
+Soon after, you also want `sparse/usr/share/csd/settings.d/hw-settings.ini`. ssu-sysinfo turns its `[features]` into the `Feature_*` flags the UI and sensorfw check. Without it the device has no `Feature_Battery`, so there's no battery indicator, and sensors are hidden as well. Copy one from another port and list only the hardware that works:
+
+```ini
+[features]
+Battery=1
+Backlight=1
+Wifi=1
+GSensor=1
+LightSensor=1
+CellularData=0
+...
+```
+
+Check the result with `ssu-sysinfo -f`.
 
 ### Kickstart
 
@@ -555,6 +588,8 @@ Write `rpm/droid-hal-version-<device>.spec`:
 - `have_ffmemless`: vibration through ff-memless.
 - `have_led`: the device has a notification LED. Leave it out if yours doesn't.
 
+> **Note:** Pin `droid-hal-version` to `09c2745` or newer. Older commits require `pulseaudio-modules-droid` even with `native_build`, and the build stops on that missing dependency.
+
 **PLATFORM SDK**
 ```sh
 cd $ANDROID_ROOT && $H -v
@@ -647,11 +682,26 @@ extcon_tracking = 1
 
 Find the right one with `cat /sys/class/extcon/*/name` and `state`, with the cable in and out. The extconN numbers aren't guaranteed to stay the same, so we also disabled the unused extcon device in the device tree.
 
+If your charger is a power supply instead (`[udev] path = /sys/class/power_supply/<charger>`), usb-moded decides between PC and wall charger from its `POWER_SUPPLY_USB_TYPE`: `SDP`/`CDP` is a PC, `DCP` a charger. On pipa the charger's detection reported "float" with a PC attached, and the driver turned that into `DCP`, so usb-moded stayed in `dedicated_charger`. Check `usb_type` with a PC plugged in. pipa's kernel now reports float as `SDP`.
+
+There's no Android init on a native port, so something has to create the configfs USB gadget that usb-moded configures. droid-configs ships a oneshot `setup-configfs.sh` (ordered before `usb-moded.service`) that creates `/sys/kernel/config/usb_gadget/g1` with an RNDIS function and binds it to the UDC.
+
+#### The USB connection drops when the device sleeps
+
+With autosleep, the device suspends even while it's plugged into a PC, and the USB link goes down. Hold a wakelock while USB power is present:
+
+```
+SUBSYSTEM=="power_supply", KERNEL=="<usb power supply>", ATTR{online}=="1", RUN+="/bin/sh -c 'echo usb > /sys/power/wake_lock'"
+SUBSYSTEM=="power_supply", KERNEL=="<usb power supply>", ATTR{online}=="0", RUN+="/bin/sh -c 'echo usb > /sys/power/wake_unlock'"
+```
+
 ### Charging and battery
 
 #### No battery percentage
 
 Sailfish reads the charge level from a battery power supply's `capacity`. Many SoC charger drivers don't provide one, and you need the fuel gauge driver. For victara we had to write one (PM8941 BMS).
+
+If `mcetool` shows the right battery level but the UI shows nothing, check `ssu-sysinfo -f` for `Feature_Battery` (see `hw-settings.ini` in [Minimum sparse files](#minimum-sparse-files)).
 
 #### The UI always says "charging"
 
@@ -680,6 +730,24 @@ DisableValue=0
 ```
 
 victara's charger driver had no such switch, so we gave it a `charging_enabled` module parameter.
+
+#### Settings has no battery charge limit option
+
+mce checks once, at startup, whether `ControlPath` is writable. If the charger driver probes after mce starts, mce reports charging as not suspendable (`get_charging_suspendable` is false) and Settings hides the option for good. On pipa we tag the charger for systemd and order mce after it:
+
+```
+# /etc/udev/rules.d/70-<device>-charger.rules
+ACTION=="add", SUBSYSTEM=="power_supply", KERNEL=="<charger>", TAG+="systemd", ENV{SYSTEMD_ALIAS}+="/sys/subsystem/power_supply/devices/<charger>"
+```
+
+```ini
+# /usr/lib/systemd/system/mce.service.d/50-<device>-charger.conf
+[Unit]
+Wants=sys-subsystem-power_supply-devices-<charger, escaped>.device
+After=sys-subsystem-power_supply-devices-<charger, escaped>.device
+```
+
+`systemd-escape` gives the escaped name (`-` becomes `\x2d`).
 
 ### Notification LED
 
@@ -782,6 +850,10 @@ We took the `xpolicy.conf` from the Sailfish PinePhone port, which is written fo
 
 Roles you don't have yet (earpiece, headset) can point at the speaker. Get the real names from `pactl list cards` and `pactl list sinks`.
 
+#### Audio works but is very quiet
+
+Check the amplifiers' own volume controls with `amixer -c0 contents`. Smart amps often have one per chip and start well below 0 dB: pipa's four aw88261 amps started at -22.5 dB. Set them in the Speaker device's `EnableSequence` and leave the volume to PulseAudio.
+
 #### Bluetooth audio stays on the speaker
 
 There were two causes:
@@ -814,6 +886,22 @@ The unlock UI draws into the fbdev device. On a command-mode panel, a new pictur
 #### Videos look stretched
 
 Without gst-droid, QtMultimedia uses its generic video renderer, which honours `fillMode: Stretch`. The hybris video backend ignores that setting, so apps that use it look fine on hybris ports. It's not a bug in your port.
+
+#### No hardware video decoding
+
+VA-API doesn't help on ARM SoCs: Mesa's freedreno has no VA-API backend, and `gstreamer1.0-vaapi` registers no elements. The video block is a V4L2 memory-to-memory device instead (`v4l2-ctl --list-devices`; Qualcomm's is Venus). GStreamer drives it with the `v4l2…dec`/`v4l2…enc` elements from gst-plugins-good. Sailfish builds gst-plugins-good with `-Dv4l2-probe=false`, so those elements never get registered. We rebuild it with `-Dv4l2-probe=true`.
+
+#### Hardware variants need different device trees (black screen on some units)
+
+pipa ships with one of two panels, CSOT or Tianma, and each needs its own DTB. Both DTBs have the same `qcom,msm-id` and `qcom,board-id`, so the bootloader can't pick the right one from several appended DTBs. With the wrong one the screen stays black.
+
+We build one boot image per variant:
+
+- The kernel spec lists both DTBs in `%define devicetrees`, so they all land in `/boot`.
+- `pipa-mkbootimg.sh` builds `$OUT` for the default variant, plus `${OUT%.img}-<variant>.img` for each variant.
+- The extra images go into a subpackage, `droid-hal-pipa-img-boot-panels`. It's installed through `__spec_install_post`, the same way victara installs its extlinux files, and the pattern requires it.
+- `kickstart/attachment/pipa` lists the per-variant images, and `flash.sh` takes the variant as an argument.
+- droid-configs ships its own `/var/lib/platform-updates/flash-bootimg.sh`, which the boot image package runs after an update. It picks the variant from what the bootloader detected, not from the running device tree, which only reflects the image that was booted. pipa's ABL passes the panel as `msm_drm.dsi_display0=...` on the kernel cmdline. The script then writes the image to the active slot (`boot` plus `androidboot.slot_suffix`).
 
 #### The boot image is too big for the boot partition
 
@@ -871,7 +959,25 @@ ACTION=="add", SUBSYSTEM=="ieee80211", RUN+="/usr/sbin/iw phy %k wowlan enable a
 connman keys saved networks by MAC address, so they vanish whenever the address changes. There are two ways to fix it:
 
 - **Device tree:** give the kernel the real address (`local-mac-address`, `local-bd-address`, often filled in by the bootloader). This is the cleaner way.
-- **Userspace:** set the address when the interface appears. That races with connman. victara does this one, with udev-started services that read the factory data (`ip link set ... address` for Wi-Fi, `btmgmt public-addr` for Bluetooth).
+- **Userspace:** set the address when the interface appears. That races with connman. victara does this one, with udev-started services that read the factory data (`ip link set ... address` for Wi-Fi, `btmgmt public-addr` for Bluetooth). pipa does the same with `wlan/wlan_mac.bin` from its `persist` partition.
+
+If udev renames the interface, as it does for PCI Wi-Fi (`wlp1s0`), put the rule after `80-net-setup-link.rules` (name it `99-...`) and use `$name`, not `%k`. `%k` is still the kernel's name (`wlan0`), and the service then waits for a device that never appears.
+
+#### The Wi-Fi interface isn't called wlan0
+
+Sailfish expects `wlan0`, but systemd names PCI Wi-Fi `wlpXsY`. A `.link` file keeps the kernel name:
+
+```ini
+# /usr/lib/systemd/network/10-<device>-wlan.link
+[Match]
+Driver=<wifi driver, e.g. ath11k_pci>
+
+[Link]
+NamePolicy=
+Name=wlan0
+```
+
+The empty `NamePolicy=` matters, otherwise the policy wins over `Name=`.
 
 ### Sensors
 
@@ -894,6 +1000,18 @@ transformation_matrix = "1,0,0,0,1,0,0,0,1"
 - The matrix turns the chip's axes into the phone's.
 
 The stock adaptor couldn't read values from buffered IIO devices, so we use a sensorfw fork (affenull2345's `iio` branch, plus our fixes).
+
+The adaptors must be chosen in `primaryuse.conf` itself. sensorfw reads `[plugins]` from that file before `sensord.conf.d/`, and droid-configs-device ships a `primaryuse.conf` with the hybris adaptors, so a `[plugins]` section in `sensord.conf.d/` has no effect. Override `primaryuse.conf` in your sparse.
+
+#### Sensors behind the DSP (Qualcomm SSC)
+
+On newer Qualcomm SoCs the sensors hang off a DSP (the Sensor Core, on the ADSP or SLPI) and have no IIO devices. That needs three packages:
+
+- **hexagonrpc**: `hexagonrpcd` serves the DSP its sensor config, registry and `socinfo` over FastRPC (`hexagonrpcd -f /dev/fastrpc-<adsp|sdsp> -d <adsp|sdsp> -s -R <dir>`). The registry has to be in a writable copy, because the DSP rewrites it.
+- **libssc**: talks QMI over QRTR to the Sensor Core.
+- **sensorfw-qt5-ssc**: the sensorfw adaptors (`sscaccelerometeradaptor`, `sscalsadaptor`, ...).
+
+The data (`sensors/config`, `sensors/registry`, `sns_reg.conf`, `socinfo`, `dsp/<adsp|sdsp>`) comes from the vendor partitions, usually already collected in the device's postmarketOS firmware package. We took the packages and the setup from moWerk's Pro1-X port. `ssccli --sensor accelerometer` from libssc's tools tests the stack without sensorfw.
 
 ### Power
 
@@ -922,7 +1040,7 @@ If the device has large partitions Sailfish doesn't use, like Android's `system`
 
 - **Calls, SMS and mobile data on Qualcomm modems:** the modem talks QMI (it needs `rmtfs` and `qrtr`), and Sailfish's ofono is built without its QMI driver.
 - **Camera.**
-- **Hardware video decoding.**
+- **CSD audio tests:** CSD refuses to play on the speaker ("Headset detected") because PulseAudio has no `org.nemomobile.Route.Manager` without the droid modules.
 
 
 ## 14. Hardware Adaptation Checklist
@@ -933,7 +1051,9 @@ If the device has large partitions Sailfish doesn't use, like Android's `system`
 | Touch | [Touches arrive twice](#touches-arrive-twice-no-scrolling-stuck-highlights) |
 | USB networking and SSH | [Get connected](#get-connected) |
 | USB mode switching | [usb-moded doesn't notice the cable](#usb-moded-doesnt-notice-the-cable-or-always-picks-charging-only) |
-| Charging state and percentage | [Charging and battery](#charging-and-battery) |
+| USB stays up during sleep | [The USB connection drops](#the-usb-connection-drops-when-the-device-sleeps) |
+| Charging state and percentage | [Charging and battery](#charging-and-battery), [hw-settings.ini](#minimum-sparse-files) |
+| Battery charge limit | [Settings has no battery charge limit option](#settings-has-no-battery-charge-limit-option) |
 | Notification LED | [Notification LED](#notification-led) |
 | Vibration | [Vibration](#vibration) |
 | Speaker and mic | [Audio](#audio) |
@@ -943,4 +1063,6 @@ If the device has large partitions Sailfish doesn't use, like Android's `system`
 | Battery life | [Power](#power) |
 | Home encryption | [Encryption](#encryption), [kernel config](#kernel-config) |
 | Screenshots, browser | [Display and graphics](#display-and-graphics) |
+| Hardware video decoding | [No hardware video decoding](#no-hardware-video-decoding) |
+| Sleep, quota services | [kernel config](#kernel-config) |
 | Calls, SMS, data | [Not solved yet](#not-solved-yet) |

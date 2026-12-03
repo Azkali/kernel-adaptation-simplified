@@ -14,7 +14,7 @@ The regular [HADK](https://hadk.sailfishos.org/) builds Sailfish OS on top of An
 
 The rest is the same as in the HADK: the Platform SDK, `build_packages.sh`, mic and kickstarts, and mostly the same package names. Instead of an Android tree you keep five small repos.
 
-Some entries come from a second port, on a Qualcomm SM6115 phone with an Android A/B bootloader (aarch64, Sailfish OS 5.2.0.22 on kernel 7.3): the Qualcomm modem, sensors behind the DSP, call audio, camera and video, fingerprint. They are written for that class of hardware. That port is not yet packaged as in chapter 3; its config files, patches and package sources (see Credits) were tested installed by hand, so take file contents from it, not packaging.
+Some entries come from a second port, on a Qualcomm SM6115 phone with an Android A/B bootloader (aarch64, Sailfish OS 5.2.0.22 on kernel 7.3): the Qualcomm modem, sensors behind the DSP, call audio, camera and video, fingerprint. They are written for that class of hardware. That port is not yet packaged as in chapter 3; its config files, patches and package sources (`github.com/moWerk/sailfishos-pro1x-mainline`) were tested installed by hand, so take file contents from it, not packaging.
 
 How this guide is laid out:
 
@@ -170,62 +170,11 @@ What it means:
 
 ### Kernel config
 
-Run mer-kernel-check on the full config. Expand it with `olddefconfig` first, or options that are on by default show up as missing:
-
-**PLATFORM SDK**
-```sh
-cd $ANDROID_ROOT
-git clone https://github.com/mer-hybris/mer-kernel-check
-mkdir -p /tmp/k && cp kernel-adaptation-$DEVICE/sfos-${DEVICE}_defconfig /tmp/k/.config
-make -C kernel-adaptation-$DEVICE/linux O=/tmp/k ARCH=<arm|arm64> olddefconfig
-perl mer-kernel-check/mer_verify_kernel_config /tmp/k/.config
-```
-
-- Fix every ERROR.
-- Go through the WARNINGs. Each one comes with a comment that says why it's there, and some only matter for hybris ports (bluebinder, the old hybris-boot init, SELinux for Android).
-
-The checker doesn't tell you about these, but you need them too:
-
-| Option | Why |
-|---|---|
-| `CONFIG_MODULE_COMPRESS_XZ=y` | Sailfish's kmod has no zstd support (only xz and zlib). With zstd-compressed modules, no module ever loads. |
-| `# CONFIG_GCC_PLUGINS is not set` | The SDK's gcc can't load the kernel's gcc plugins, so the build fails. |
-| `# CONFIG_BTRFS_FS is not set`, `# CONFIG_CRC_OPTIMIZATIONS is not set`, `# CONFIG_DM_INTEGRITY is not set` | armv7 and arm64 on 7.x kernels: these pull in NEON intrinsics code (`arm_neon.h`) that doesn't build under the SDK's scratchbox2 (`conflicting types for 'int64_t'` in `lib/crc/crc64-neon.c`). |
-| `CONFIG_EXPERT=y` | `CRC_OPTIMIZATIONS` only has a prompt with EXPERT. Without it the option stays `y` whatever the config says. |
-| `CONFIG_MEMCG_V1=y`, `CONFIG_CPUSETS_V1=y` | Since 6.11 (memory) and 6.12 (cpuset) the cgroup v1 controllers are separate options and default to off. Sailfish uses them. Without them `systemd-tmpfiles-setup` fails on `/sys/fs/cgroup/memory/noswapping`, then `user@100000.service` fails with "Failed to load environment files", and the UI never starts. |
-| `CONFIG_BLK_DEV_DM=y`, `CONFIG_DM_CRYPT=y` | The initrd mounts root and home from LVM. DM_CRYPT is for home encryption. |
-| `CONFIG_USB_CONFIGFS=y`, `CONFIG_USB_CONFIGFS_RNDIS=y` | USB networking that works without modules. |
-| Display, backlight and storage drivers `=y` | The normal-boot initrd has no kernel modules (only vendor_boot builds get them), so anything the initrd needs for its boot screen and to reach the root partition must be built in. |
-| `# CONFIG_RUST is not set`, `# CONFIG_DEBUG_INFO_BTF is not set` | The SDK has no rustc and no pahole. |
-
-A postmarketOS config is a good starting point, but check what it does for booting:
-
-- **`# CONFIG_EFI_ZBOOT is not set`** when your bootloader takes an Android boot image. With EFI_ZBOOT (common in pmOS configs for devices that boot through U-Boot's UEFI), arm64 builds `vmlinuz.efi` and not `Image.gz`, and the .inc fails at `cat .../Image.gz`.
-- **`CONFIG_LOCALVERSION=""`**: the .inc already adds `-<device>`.
-- **Module compression**: pmOS uses zstd, which Sailfish can't load (see the table).
+Check your config with [mer-kernel-check](https://github.com/mer-hybris/mer-kernel-check) as described in the HADK's [Kernel config](https://hadk.sailfishos.org/android/#kernel-config) section. It is the definitive list of the options Sailfish OS needs, and gives the reason for each.
 
 > **Tip:** If your kernel is a released kernel plus patches (as pmOS packages it), you can keep `linux` pointing at the upstream stable tag and put the patches in `patches/`, with `%define apply_patches 1`. The .inc runs `patches/apply-patches.sh linux` on every build, so make the script skip patches that are already applied. pipa's script stamps the patch set and resets and re-applies only when it changes.
 >
 > The script must also work without git. OBS's tar_git packs the submodule as plain files with no `.git`, so `git checkout`/`git apply` fail there. Use git only when the tree is a git checkout, and `patch -p1` otherwise.
-
-On a 7.x kernel these matter too. Each came from a mer-kernel-check error or from a Sailfish service failing on a 7.3 kernel with Sailfish OS 5.2:
-
-| Option | Why |
-|---|---|
-| `CONFIG_PM_AUTOSLEEP=y`, `CONFIG_PM_WAKELOCKS=y` | mce suspends the phone by writing to `/sys/power/autosleep`. Without it the file does not exist, mce still reports "Autosuspend policy: enabled", and the phone never suspends: screen off is CPU idle only. arm64 defconfig leaves it off. Check the success count in `/sys/kernel/debug/suspend_stats`. PM_WAKELOCKS gives `/sys/power/wake_lock`, which keeps USB up while plugged in. |
-| `CONFIG_MEMCG_V1=y`, `CONFIG_CPUSETS_V1=y` | Sailfish's tmpfiles writes `/sys/fs/cgroup/memory/noswapping`. Without the cgroup v1 hierarchies `systemd-tmpfiles-setup` fails, `user@.service` never starts, and the boot ends without a UI. |
-| `CONFIG_QUOTA_NETLINK_INTERFACE=y`, `CONFIG_QFMT_V2=y` | mer-kernel-check lists them. Without them `quota_nld.service` and `quota@home.service` fail. |
-| `CONFIG_NETFILTER_XTABLES_LEGACY=y`, `CONFIG_IP_NF_IPTABLES_LEGACY`, `CONFIG_IP6_NF_IPTABLES_LEGACY`, with the filter, mangle, raw, nat, REJECT and rpfilter pieces | connman's firewall and tethering use the legacy iptables tables, which 7.x kernels hide behind these options. `=m` is fine, iptables loads them on demand. |
-| `CONFIG_NET_L3_MASTER_DEV=y`, `CONFIG_INET_AH`, `CONFIG_INET_ESP`, `CONFIG_INET_IPCOMP`, `CONFIG_INET6_AH`, `CONFIG_INET6_ESP`, `CONFIG_PPP*`, `CONFIG_PPPOE`, `CONFIG_L2TP*` | the VPN plugins Sailfish ships. |
-| `CONFIG_BT_RFCOMM`, `CONFIG_BT_BNEP`, and `CONFIG_BT_LE=y` on arm64 | bluez profiles. arm64 defconfig turns Bluetooth LE off, which leaves no BLE at all. |
-| `CONFIG_NLS_UTF8=y` | vfat SD cards. |
-| `CONFIG_QRTR=y`, `CONFIG_QRTR_SMD=y`, `CONFIG_QCOM_PD_MAPPER=y` (Qualcomm) | the modem and the DSPs offer their services over Qualcomm's message router between the processors (QRTR, the IPC router); its name service and the protection-domain mapper, which tells the DSPs where their services live, are in the kernel now. Built in, they exist before the remoteprocs start, and no userspace `pd-mapper` is needed (an old one that is still started misses firmware mounted late). |
-| `CONFIG_ZRAM=m` | Sailfish's `zram` package gives swap in RAM. Optional. |
-
-Two rules the options do not express:
-
-- **Everything between the storage and the panel is built in; drivers that load a file at probe are modules.** With an initrd that loads no modules, the storage controller and its PHY, the clock controllers, interconnect, RPM, pinctrl, DRM and the panel, and their I2C and DMA dependencies have to be `=y`. On an SM6115 the display and GPU clock controllers, the I2C controller (GENI, Qualcomm's serial engine) and its DMA engine (GPI) as modules made the display (mdss), the GPU (adreno) and the IOMMU (SMMU) hit the deferred-probe timeout before udev could load them: the panel never lit and touch probed 47 s late. The other way round, a touch controller that fetches its configuration through the firmware loader (`goodix_9286_cfg.bin`) has to be a module, or the request fails before root is mounted.
-- **If you generate the config, check that every line survived.** Kconfig silently demotes `=y` to `=m` or drops an option whose dependency is missing, and a config resolved on the unpatched tree loses every option the device patches introduce. One way that works: build `arm64 defconfig` plus a device fragment plus a Sailfish fragment, runs `olddefconfig` on the patched tree, then fails the build on any fragment line that does not appear verbatim in `.config`. The first kernel without that check had lost the keyboard, haptics, battery and camera drivers.
 
 ### Build it
 
@@ -1407,8 +1356,3 @@ Tested with Sailfish OS 5.2.0.22 on kernel 7.3 (SM6115, MicroArray sensor, TA `m
 | Settings pages, feature flags | [Patterns](#patterns), [Settings shows no sensor items](#settings-shows-no-sensor-items-sensorfwd-says-plugin-not-available) |
 | Modem firmware at runtime, A/B slot | [Firmware](#firmware), [Boot on an A/B bootloader](#boot-on-an-ab-android-bootloader) |
 | Fingerprint | [Fingerprint](#fingerprint) |
-
-
-## 15. Credits
-
-The SM6115 entries rest on other people's work: nyymi609 (the NixOS port of that phone: kernel patches, firmware set, UCM profile, haptics driver, the voice-call helper), piggz (the PinePhone port, the native branch of droid-hal-configs, the PulseAudio and oFono builds, Shutter), haltia-de (the Lenovo TB-J606L port: the fastrpc, SMP2P and qrtr fixes), Dylan Van Assche (libssc), Milan Zamazal (software-ISP autofocus for libcamera), Stephan Gerhold (q6voice), kabouik (the hybris mce configuration, the first mapping of the fingerprint application's commands), TheKit and NotKit (xkeyboard-config for its keyboard), Bartosz Wróbel (the QSEECOM TEE driver and qsee-supplicant), the sailfish-fpd-community contributors (the fingerprint daemon's D-Bus side), the sailfishos-native and sailfish-on-dontbeevil contributors, and moWerk, who owns that port (`github.com/moWerk/sailfishos-pro1x-mainline`) and ran every test on the device. It was built with LLM assistance and says so in its repository.

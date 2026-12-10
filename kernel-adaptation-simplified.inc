@@ -319,6 +319,12 @@ cp %{source_directory}/out/dtbo.img %{buildroot}/boot/ || true
 cp %{deviceinfo_prebuilt_dtbo} %{buildroot}/boot/ || true
 %endif
 
+#Copy any files in overlay/system to the buildroot.  Useful for vendor images.
+if [ -d "overlay/system" ]; then
+    echo "Copying system overlay files to build root"
+    cp -rf overlay/system/* %{buildroot}/
+fi
+
 # Build filelist
 find %{buildroot} -type f -empty -delete
 find %{buildroot} ! \( -type d \) | sed -e s,"%{buildroot}",,g> %{_tmpdir}/kernel-adaptation.files

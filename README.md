@@ -17,6 +17,7 @@ Add it to a device repo as a submodule at `kernel-adaptation-simplified/`:
     patches/apply-patches.sh + *.patch    optional, enabled with %apply_patches
     overlay/vendor-ramdisk-overlay/       optional, for vendor_boot builds
     <extra>_defconfig / *.config          config fragments referenced by the spec
+    overlay/system/*                      files which will be copied to the buildroot.  Useful for dlkm partition images or other kernel specific out of build files
 
 Build, locally or from a CI workflow:
 

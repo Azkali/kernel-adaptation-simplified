@@ -192,7 +192,7 @@ unset CFLAGS CXXFLAGS LDFLAGS
 
 # Fall back to the tools bundled with kernel-adaptation-simplified when the
 # android build tools are not provided by the environment
-export MKBOOTIMG_PATH="${MKBOOTIMG_PATH:-./kernel-adaptation-simplified}"
+export MKBOOTIMG_PATH="${MKBOOTIMG_PATH:-$PWD/kernel-adaptation-simplified}"
 if [ -n "${AVB_PATH:-}" ]; then
     AVBTOOL="python3 $AVB_PATH/avbtool.py"
 else

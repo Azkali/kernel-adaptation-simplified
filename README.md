@@ -60,6 +60,9 @@ Optional (with defaults):
     extra_config                    fragment copied into arch/<arch>/configs before make
     apply_patches                   run patches/apply-patches.sh
     build_Image / build_modules     default 1
+    kernel_external_modules         out-of-tree module dirs (paths from the repo root), built in
+                                    this order after the kernel, see "External modules"
+    kernel_modules_list             file of .ko names, external modules not in it are dropped
     build_dtboimage                 needs deviceinfo_dtbo
     build_vendor_boot               header >= 3, needs overlay/vendor-ramdisk-overlay
     devicetrees                     extra dtbs to install into /boot
@@ -96,6 +99,55 @@ packed as cpio and appended to the unified ramdisk (recompressed to
 `ramdisk` macro points at a fully prebuilt image. Devices that carry their
 whole initramfs as a directory set `ramdisk_directory`, which is packed as
 gzipped cpio and used as is.
+
+## External modules
+
+GKI devices build most of their drivers outside the kernel, in vendor
+module trees that Android builds with kleaf. KAS builds them with plain
+kbuild, the way the Android `build.sh` and the UBports build tools do, so
+OBS needs nothing but the sources in the tarball. Add each tree as a
+submodule and list the directories to build:
+
+    linux/                          kernel source (submodule)
+    out/                            kernel objects, set with out_directory
+    kernel_device_modules-6.6/      vendor module trees (submodules)
+    vendor/mediatek/kernel_modules/
+
+    %define out_directory out
+    %define kernel_config gki_defconfig
+    %define kernel_config_fragments kernel_device_modules-6.6/arch/arm64/configs/mgk_64_k66_defconfig linux/arch/arm64/configs/halium.config
+    %define kernel_env KCONFIG_EXT_PREFIX=../kernel_device_modules-6.6/ DEVICE_MODULES_PATH='$(srctree)/../kernel_device_modules-6.6'
+    %define kernel_external_modules kernel_device_modules-6.6 vendor/mediatek/kernel_modules/gpu
+    %define kernel_modules_list kernel-modules.list
+
+- `out_directory` has to be next to `source_directory`. Each tree is built
+  with `make -C <dir> M=<dir relative to the objects> KERNEL_SRC=... O=...`,
+  and kbuild only finds the module sources when that relative path also
+  works from the kernel source directory.
+- Every tree needs the usual Android wrapper Makefile
+  (`modules modules_install: $(MAKE) -C $(KERNEL_SRC) M=$(M) $@`).
+  `OUT_DIR` points at the kernel objects, as in an Android kernel build.
+- Trees are built in the listed order. A tree that sets its own
+  `KBUILD_EXTRA_SYMBOLS` keeps it; the others get the Module.symvers of all
+  trees before them.
+- Modules go to `/lib/modules/<release>/extra/<dir with / as _>/`, and
+  depmod runs once all trees are in. Module trees often build a driver for
+  every chip they support; `kernel_modules_list` keeps the build to the
+  modules the device ships, so depmod cannot pick a symbol from the wrong
+  variant. Kernel modules are not filtered.
+- With `build_vendor_boot`, the modules named in
+  `overlay/vendor-ramdisk-overlay/lib/modules/modules.load` are copied into
+  vendor_boot with their dependencies, built ones included.
+
+SailfishOS (5.0 and 5.2) has clang 15 but no lld or pahole, so GKI kernels
+link with GNU ld (`makeopts LLVM=1 LLVM_IAS=1 LD=ld.bfd HOSTLD=ld.bfd`, and no
+`-fuse-ld=lld` in `hostldflags`). LTO, kCFI (clang >= 16) and BTF are then
+turned off by Kconfig. That only matters if modules built elsewhere have to
+load into this kernel. Module trees that force `-flto` or link prebuilt
+objects with zstd compressed debug info cannot be built there: SailfishOS
+binutils and llvm cannot read zstd sections. clang 15 also warns about some
+printf formats newer clang accepts, `kcflags "KCFLAGS=-Wno-error=format"`
+keeps that from failing `-Werror` trees.
 
 ## udev rules
 

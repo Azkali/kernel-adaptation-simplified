@@ -83,6 +83,10 @@ BuildRequires:  openssl
 #!BuildIgnore:  rpmlint-mini
 BuildRequires:  clang
 BuildRequires:  lz4
+%if 0%{?kernel_external_modules:1}
+# headers_install of the module trees
+BuildRequires:  rsync
+%endif
 %if 0%{?fedora}
 BuildRequires:  python3
 %else
@@ -150,6 +154,19 @@ echo "***** Building Modules *****"
 make %{?makeopts} -C %{source_directory} -j$(nproc) O=$PWD/%{out_directory} %{?kcflags} modules
 %endif
 
+%if 0%{?kernel_external_modules:1}
+echo "***** Building External Modules *****"
+export OUT_DIR=$PWD/%{out_directory}
+# Trees that do not name the Module.symvers they need get the earlier ones
+KBUILD_EXTRA_SYMBOLS=""
+for m in %{kernel_external_modules}; do
+    export KBUILD_EXTRA_SYMBOLS
+    # M has to be relative to both the object and the kernel source directory
+    make %{?makeopts} -C $m M=$(realpath --relative-to=$OUT_DIR $m) O=$OUT_DIR KERNEL_SRC=$PWD/%{source_directory} -j$(nproc) %{?kcflags} modules
+    KBUILD_EXTRA_SYMBOLS="$KBUILD_EXTRA_SYMBOLS $PWD/$m/Module.symvers"
+done
+%endif
+
 %if 0%{?build_dtboimage:1}
 echo "***** Building DTBO Image *****"
 DTBOS=""
@@ -185,6 +202,22 @@ fi
 %if %{build_modules}
 mkdir -p %{buildroot}/lib/modules
 make -C %{source_directory} O=$PWD/%{out_directory} %{?makeopts} INSTALL_MOD_STRIP=1 modules_install INSTALL_MOD_PATH=%{buildroot}
+
+%if 0%{?kernel_external_modules:1}
+export OUT_DIR=$PWD/%{out_directory}
+for m in %{kernel_external_modules}; do
+    # One directory level per tree: depmod skips any directory named build or source
+    make %{?makeopts} -C $m M=$(realpath --relative-to=$OUT_DIR $m) O=$OUT_DIR KERNEL_SRC=$PWD/%{source_directory} INSTALL_MOD_STRIP=1 INSTALL_MOD_PATH=%{buildroot} INSTALL_MOD_DIR=extra/$(echo $m | tr / _) modules_install
+done
+%if 0%{?kernel_modules_list:1}
+# Module trees often build a driver for several chips, keep only the listed ones
+grep -v -e '^#' -e '^[[:space:]]*$' %{kernel_modules_list} > %{_tmpdir}/modules.keep
+find %{buildroot}/lib/modules -path '*/extra/*' -name '*.ko' | while read -r ko; do
+    grep -qxF "${ko##*/}" %{_tmpdir}/modules.keep || rm -f "$ko"
+done
+%endif
+depmod -b %{buildroot} $(cat %{out_directory}/include/config/kernel.release)
+%endif
 %endif
 
 mkdir -p %{buildroot}/lib/udev/rules.d

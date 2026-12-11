@@ -196,7 +196,7 @@ export MKBOOTIMG_PATH="${MKBOOTIMG_PATH:-./kernel-adaptation-simplified}"
 if [ -n "${AVB_PATH:-}" ]; then
     AVBTOOL="python3 $AVB_PATH/avbtool.py"
 else
-    AVBTOOL="python2 ./kernel-adaptation-simplified/avbtool"
+    AVBTOOL="python3 ./kernel-adaptation-simplified/avbtool.py"
 fi
 
 %if %{build_modules}

@@ -158,7 +158,7 @@ or `datapart=` when booted as an ABM guest. Standalone boots are unaffected.
 
 ## Bundled tools
 
-`mkbootimg.py`, `mkdtboimg.py`, `avbtool` (python2), `mkvendorboot.sh` and the
+`mkbootimg.py`, `mkdtboimg.py`, `avbtool.py` (AOSP external/avb android13-gsi), `mkvendorboot.sh` and the
 GKI certification scripts under `gki/`. `setup-env.sh` fetches the android
 prebuilt toolchains and exports `MKBOOTIMG_PATH`/`AVB_PATH`; when those are not
 set the .inc falls back to the bundled copies.

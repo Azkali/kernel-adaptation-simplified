@@ -51,6 +51,7 @@ Optional (with defaults):
     ramdisk_directory               directory packed as the whole boot ramdisk, skips the unified one
     bootimg_name                    name of the boot image installed into /boot, defaults to boot.img
     source_directory                defaults to linux
+    out_directory                   kernel object directory, defaults to %{source_directory}/out
     device_target_cpu               forces the rpm target arch, e.g. aarch64
     extra_config                    fragment copied into arch/<arch>/configs before make
     apply_patches                   run patches/apply-patches.sh

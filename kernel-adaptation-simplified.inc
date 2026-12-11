@@ -31,6 +31,10 @@
 %define source_directory linux
 %endif
 
+%if 0%{!?out_directory:1}
+%define out_directory %{source_directory}/out
+%endif
+
 %if 0%{!?build_Image:1}
 %define build_Image 1
 %endif
@@ -129,22 +133,22 @@ sh patches/apply-patches.sh %{source_directory}
 
 %if 0%{?build_Image:1}
 echo "***** Building Image *****"
-make %{?makeopts} -C %{source_directory} -j$(nproc) O=out %{?kcflags} %{kernel_config}
-make %{?makeopts} -C %{source_directory} -j$(nproc) O=out %{?kcflags}
+make %{?makeopts} -C %{source_directory} -j$(nproc) O=$PWD/%{out_directory} %{?kcflags} %{kernel_config}
+make %{?makeopts} -C %{source_directory} -j$(nproc) O=$PWD/%{out_directory} %{?kcflags}
 %endif
 
 %if 0%{?build_modules:1}
 echo "***** Building Modules *****"
-make %{?makeopts} -C %{source_directory} -j$(nproc) O=out %{?kcflags} modules
+make %{?makeopts} -C %{source_directory} -j$(nproc) O=$PWD/%{out_directory} %{?kcflags} modules
 %endif
 
 %if 0%{?build_dtboimage:1}
 echo "***** Building DTBO Image *****"
 DTBOS=""
 for dtbo in %{deviceinfo_dtbo}; do
-    DTBOS+=" %{source_directory}/out/arch/%{kernel_arch}/boot/dts/$dtbo"
+    DTBOS+=" %{out_directory}/arch/%{kernel_arch}/boot/dts/$dtbo"
 done
-python2 kernel-adaptation-simplified/mkdtboimg.py create %{source_directory}/out/dtbo.img $DTBOS
+python2 kernel-adaptation-simplified/mkdtboimg.py create %{out_directory}/dtbo.img $DTBOS
 %endif
 
 %install
@@ -171,25 +175,25 @@ fi
 
 %if %{build_modules}
 mkdir -p %{buildroot}/lib/modules
-make -C %{source_directory} O=out %{?makeopts} INSTALL_MOD_STRIP=1 modules_install INSTALL_MOD_PATH=%{buildroot}
+make -C %{source_directory} O=$PWD/%{out_directory} %{?makeopts} INSTALL_MOD_STRIP=1 modules_install INSTALL_MOD_PATH=%{buildroot}
 %endif
 
 mkdir -p %{buildroot}/lib/udev/rules.d
 install -m 0644 kernel-adaptation-simplified/udev/*.rules %{buildroot}/lib/udev/rules.d/
 
 echo "***** Building Boot Image *****"
-KERNEL=%{source_directory}/out/arch/%{kernel_arch}/boot/%{kernel_image}
+KERNEL=%{out_directory}/arch/%{kernel_arch}/boot/%{kernel_image}
 %if 0%{?deviceinfo_bootimg_prebuilt_dtb:1}
 DTB="$PWD/%{deviceinfo_bootimg_prebuilt_dtb}"
 %else
-DTB=%{source_directory}/out/arch/%{kernel_arch}/boot/dts/%{deviceinfo_dtb}
+DTB=%{out_directory}/arch/%{kernel_arch}/boot/dts/%{deviceinfo_dtb}
 %endif
 %if "%{?deviceinfo_append_dtb}" == "true"
 cat "$KERNEL" "$DTB" > %{_tmpdir}/kernel-dtb
 KERNEL="$PWD/%{_tmpdir}/kernel-dtb"
 %endif
 EXTRA_ARGS=""
-OUT=%{source_directory}/out/arch/%{kernel_arch}/boot/boot.img
+OUT=%{out_directory}/arch/%{kernel_arch}/boot/boot.img
 
 # Boot ramdisk: an explicit ramdisk macro or a halium-boot-ramdisk.img in the
 # device repo wins, otherwise the unified halium ramdisk fetched by
@@ -245,7 +249,7 @@ else
     # Kernel-only boot.img, the ramdisk goes into init_boot.img
     python3 $MKBOOTIMG_PATH/mkbootimg.py --kernel "$KERNEL" --header_version %{deviceinfo_bootimg_header_version} -o "$OUT" --os_version %{deviceinfo_bootimg_os_version} --os_patch_level %{deviceinfo_bootimg_os_patch_level} $EXTRA_ARGS
 
-    INIT_BOOT=%{source_directory}/out/arch/%{kernel_arch}/boot/init_boot.img
+    INIT_BOOT=%{out_directory}/arch/%{kernel_arch}/boot/init_boot.img
     python3 $MKBOOTIMG_PATH/mkbootimg.py --ramdisk "$RAMDISK" --header_version %{deviceinfo_bootimg_header_version} -o "$INIT_BOOT"
 %else
     python3 $MKBOOTIMG_PATH/mkbootimg.py --kernel "$KERNEL" --ramdisk "$RAMDISK" --header_version %{deviceinfo_bootimg_header_version} -o "$OUT" --os_version %{deviceinfo_bootimg_os_version} --os_patch_level %{deviceinfo_bootimg_os_patch_level} $EXTRA_ARGS
@@ -296,23 +300,23 @@ cp "$INIT_BOOT" %{buildroot}/boot/
 
 %if %{build_Image}
 echo "***** Installing Image *****"
-cp %{source_directory}/out/arch/%{kernel_arch}/boot/*Image* %{buildroot}/boot/
+cp %{out_directory}/arch/%{kernel_arch}/boot/*Image* %{buildroot}/boot/
 %if 0%{?deviceinfo_dtb:1}
-cp %{source_directory}/out/arch/%{kernel_arch}/boot/dts/%{deviceinfo_dtb} %{buildroot}/boot/ || true
+cp %{out_directory}/arch/%{kernel_arch}/boot/dts/%{deviceinfo_dtb} %{buildroot}/boot/ || true
 %endif
-cp %{source_directory}/out/arch/%{kernel_arch}/boot/boot.img %{buildroot}/boot/%{?bootimg_name} || true
+cp %{out_directory}/arch/%{kernel_arch}/boot/boot.img %{buildroot}/boot/%{?bootimg_name} || true
 %endif
 
 %if 0%{?devicetrees:1}
 for dtb in %{devicetrees}; do
 mkdir -p %{buildroot}/boot/$(basename $(dirname $dtb))
-cp %{source_directory}/out/arch/%{kernel_arch}/boot/dts/$dtb %{buildroot}/boot/$dtb
+cp %{out_directory}/arch/%{kernel_arch}/boot/dts/$dtb %{buildroot}/boot/$dtb
 cp %{buildroot}/boot/*/*.dtb %{buildroot}/boot/
 done
 %endif
 
 %if 0%{?build_dtboimage:1}
-cp %{source_directory}/out/dtbo.img %{buildroot}/boot/ || true
+cp %{out_directory}/dtbo.img %{buildroot}/boot/ || true
 %endif
 
 %if 0%{?deviceinfo_prebuilt_dtbo:1}

@@ -109,6 +109,7 @@ export CLANG_TRIPLE=%{?clangtriple}
 export CROSS_COMPILE=%{?crosscompile}
 export CROSS_COMPILE32=%{?crosscompile32}
 export HOSTLDFLAGS=%{?hostldflags}
+%{?kernel_env:export %{kernel_env}}
 
 # Distro hardening flags from %%set_build_flags break kbuild
 unset CFLAGS CXXFLAGS LDFLAGS
@@ -134,6 +135,13 @@ sh patches/apply-patches.sh %{source_directory}
 %if 0%{?build_Image:1}
 echo "***** Building Image *****"
 make %{?makeopts} -C %{source_directory} -j$(nproc) O=$PWD/%{out_directory} %{?kcflags} %{kernel_config}
+%if 0%{?kernel_config_fragments:1}
+# Merged in order, like the kernel's own "make <fragment>.config" targets
+for frag in %{kernel_config_fragments}; do
+    %{source_directory}/scripts/kconfig/merge_config.sh -m -O %{out_directory} %{out_directory}/.config "$frag"
+    make %{?makeopts} -C %{source_directory} O=$PWD/%{out_directory} %{?kcflags} olddefconfig
+done
+%endif
 make %{?makeopts} -C %{source_directory} -j$(nproc) O=$PWD/%{out_directory} %{?kcflags}
 %endif
 
@@ -160,6 +168,7 @@ export CLANG_TRIPLE=%{?clangtriple}
 export CROSS_COMPILE=%{?crosscompile}
 export CROSS_COMPILE32=%{?crosscompile32}
 export HOSTLDFLAGS=%{?hostldflags}
+%{?kernel_env:export %{kernel_env}}
 
 # Distro hardening flags from %%set_build_flags break kbuild
 unset CFLAGS CXXFLAGS LDFLAGS

@@ -46,6 +46,10 @@ Optional (with defaults):
 
     rpm_device                      defaults to %{device}
     kernel_config                   config make targets, defaults to %{defconfig}
+    kernel_config_fragments         config fragments (paths from the repo root) merged in order
+                                    after kernel_config, e.g. ones kept in a module tree
+    kernel_env                      shell assignments exported for every kernel make,
+                                    e.g. KCONFIG_EXT_PREFIX=../modules/ (quote make references)
     kernel_image                    kernel binary name, defaults to Image.gz
     ramdisk                         prebuilt boot ramdisk file, skips the unified one
     ramdisk_directory               directory packed as the whole boot ramdisk, skips the unified one
